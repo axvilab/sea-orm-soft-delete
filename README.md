@@ -4,8 +4,11 @@ Soft deletes for [SeaORM](https://www.sea-ql.org/SeaORM/): move rows to the tras
 restore them, prune old ones, and query without trashed rows.
 
 - `post.soft_delete(db)`, `post.restore(db)`, `post.force_delete(db)`, `post.is_trashed()`
+- hooks around each of them, like Laravel's model events, plus `*_quietly` variants
 - `Posts::find_without_trashed()`, `Posts::find_only_trashed()`, `.without_trashed()` on any query
-- bulk `soft_delete_many` / `restore_many`, and `prune_trashed` for rows trashed long ago
+- bulk `soft_delete_many` / `restore_many`
+- pruning like `Prunable` and `MassPrunable`
+- a guard that turns SeaORM's hard `delete()` into an error
 - migration helpers: the `deleted_at` column and a unique index that ignores trashed rows
 
 ## Installation
@@ -41,7 +44,68 @@ let post = post.restore(&db).await?;       // deleted_at = NULL
 post.force_delete(&db).await?;            // DELETE, for good
 ```
 
-Trashing a row twice keeps its original `deleted_at`.
+Trashing a row twice keeps its original `deleted_at`. If the table has an
+`updated_at` column, set it together with `deleted_at`, as Laravel does:
+
+```rust
+impl SoftDelete for posts::Entity {
+    fn deleted_at_column() -> Self::Column {
+        posts::Column::DeletedAt
+    }
+
+    fn updated_at_column() -> Option<Self::Column> {
+        Some(posts::Column::UpdatedAt)
+    }
+}
+```
+
+## Hooks
+
+Override any of them in the same `impl SoftDelete` block. An error from a `before_*`
+hook cancels the operation.
+
+| Hook | Laravel event | Runs |
+|---|---|---|
+| `before_soft_delete` | `deleting` | before a row goes to the trash |
+| `after_soft_delete` | `trashed` | after it went there |
+| `before_restore` | `restoring` | before a row leaves the trash |
+| `after_restore` | `restored` | after it left |
+| `before_force_delete` | `forceDeleting` | before a row is deleted for good |
+| `after_force_delete` | `forceDeleted` | after that |
+
+```rust
+impl SoftDelete for posts::Entity {
+    fn deleted_at_column() -> Self::Column {
+        posts::Column::DeletedAt
+    }
+
+    async fn before_force_delete<C: ConnectionTrait>(post: &posts::Model, db: &C) -> Result<(), DbErr> {
+        remove_cover_image(post).await;
+        Ok(())
+    }
+}
+```
+
+`soft_delete_quietly`, `restore_quietly` and `force_delete_quietly` skip the hooks.
+Bulk operations and `mass_prune_trashed` never run them, as Laravel's mass deletes
+fire no events. Pass a `DatabaseTransaction` as `db` to make a hook and its change atomic.
+
+## Guarding against hard deletes
+
+In Laravel `delete()` on a soft-deleting model is soft. In SeaORM `post.delete(db)`
+removes the row for good, so one forgotten call erases data. Make it an error:
+
+```rust
+#[async_trait::async_trait]
+impl ActiveModelBehavior for posts::ActiveModel {
+    async fn before_delete<C: ConnectionTrait>(self, _db: &C) -> Result<Self, DbErr> {
+        sea_orm_soft_delete::deny_hard_delete()?;
+        Ok(self)
+    }
+}
+```
+
+`force_delete` keeps working: it does not go through `ActiveModelBehavior`.
 
 ## Queries
 
@@ -56,6 +120,9 @@ let in_category = posts::Entity::find()
     .without_trashed()
     .all(&db)
     .await?;
+
+let by_id = posts::Entity::find_by_id(5).without_trashed().one(&db).await?;
+let comments = post.find_related(comments::Entity).without_trashed().all(&db).await?;
 ```
 
 **Read this before using the package:** SeaORM has no global query scopes, so a plain
@@ -77,10 +144,19 @@ let restored = posts::Entity::restore_many(&db, condition).await?;             /
 ## Pruning
 
 Delete for good everything that has been in the trash longer than a given time,
-like Laravel's `Prunable`, for example from a scheduled task:
+for example from a scheduled task:
 
 ```rust
-let removed = posts::Entity::prune_trashed(&db, chrono::Duration::days(30)).await?;
+use chrono::Duration;
+
+// How many rows would go, like `model:prune --pretend`
+let pending = posts::Entity::count_prunable(&db, Duration::days(30)).await?;
+
+// Like `Prunable`: one row at a time, with the force-delete hooks (to remove files, ...)
+let removed = posts::Entity::prune_trashed(&db, Duration::days(30)).await?;
+
+// Like `MassPrunable`: one DELETE query, no hooks
+let removed = posts::Entity::mass_prune_trashed(&db, Duration::days(30)).await?;
 ```
 
 ## Migrations

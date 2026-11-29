@@ -1,12 +1,14 @@
 use std::future::Future;
 
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use sea_orm::{
-    sea_query::Expr, ColumnTrait, Condition, ConnectionTrait, DbErr, DeleteResult, EntityTrait,
-    FromQueryResult, Iterable, ModelTrait, PrimaryKeyToColumn, QueryFilter, Value,
+    ConnectionTrait, DbErr, DeleteResult, EntityTrait, FromQueryResult, ModelTrait, QueryFilter,
 };
 
-use crate::entity::SoftDelete;
+use crate::{
+    entity::SoftDelete,
+    row::{is_null, primary_key_condition, reload, set_deleted_at},
+};
 
 /// Trash operations on one row. Every `Model` of a [`SoftDelete`] entity gets them.
 ///
@@ -17,118 +19,151 @@ use crate::entity::SoftDelete;
 /// assert!(post.is_trashed());
 /// let post = post.restore(db).await?;
 /// ```
+///
+/// The plain methods run the entity's hooks ([`SoftDelete::before_soft_delete`]
+/// and friends); the `*_quietly` ones skip them, like Laravel's `deleteQuietly`.
+/// Pass a `DatabaseTransaction` as `db` to make hooks and the change atomic.
 pub trait SoftDeleteModel:
-    ModelTrait<Entity: SoftDelete<Model = Self>> + FromQueryResult + Send
+    ModelTrait<Entity: SoftDelete<Model = Self>> + FromQueryResult + Send + Sync
 {
     /// Whether the row is in the trash.
     fn is_trashed(&self) -> bool {
         !is_null(&self.get(<Self::Entity as SoftDelete>::deleted_at_column()))
     }
 
-    /// Moves the row to the trash and returns it as stored. A row that is
-    /// already trashed is returned unchanged and keeps its original `deleted_at`.
+    /// Moves the row to the trash and returns it as stored. A row already in the
+    /// trash is returned unchanged, keeps its `deleted_at` and runs no hooks.
     ///
     /// # Errors
     ///
-    /// When the database query fails or the row no longer exists.
-    fn soft_delete<C>(self, db: &C) -> impl Future<Output = Result<Self, DbErr>> + Send
-    where
-        C: ConnectionTrait,
-    {
+    /// When a query fails, the row no longer exists, or a hook returns an error.
+    fn soft_delete<C: ConnectionTrait>(
+        self,
+        db: &C,
+    ) -> impl Future<Output = Result<Self, DbErr>> + Send {
         async move {
             if self.is_trashed() {
                 return Ok(self);
             }
-            let row = primary_key_condition(&self);
-            Self::Entity::update_many()
-                .col_expr(
-                    <Self::Entity as SoftDelete>::deleted_at_column(),
-                    Expr::value(Utc::now()),
-                )
-                .filter(row.clone())
-                .exec(db)
-                .await?;
-            reload::<Self, C>(db, row).await
+            Self::Entity::before_soft_delete(&self, db).await?;
+            let model = write_deleted_at(self, db, true).await?;
+            Self::Entity::after_soft_delete(&model, db).await?;
+            Ok(model)
         }
     }
 
-    /// Takes the row out of the trash and returns it as stored.
+    /// [`soft_delete`](Self::soft_delete) without hooks.
     ///
     /// # Errors
     ///
-    /// When the database query fails or the row no longer exists.
-    fn restore<C>(self, db: &C) -> impl Future<Output = Result<Self, DbErr>> + Send
-    where
-        C: ConnectionTrait,
-    {
+    /// When a query fails or the row no longer exists.
+    fn soft_delete_quietly<C: ConnectionTrait>(
+        self,
+        db: &C,
+    ) -> impl Future<Output = Result<Self, DbErr>> + Send {
         async move {
-            let row = primary_key_condition(&self);
-            Self::Entity::update_many()
-                .col_expr(
-                    <Self::Entity as SoftDelete>::deleted_at_column(),
-                    Expr::value(None::<DateTime<Utc>>),
-                )
-                .filter(row.clone())
-                .exec(db)
-                .await?;
-            reload::<Self, C>(db, row).await
+            if self.is_trashed() {
+                return Ok(self);
+            }
+            write_deleted_at(self, db, true).await
         }
     }
 
-    /// Deletes the row for good, trashed or not. Same as `SeaORM`'s `delete`,
-    /// named to make the intent obvious next to [`soft_delete`](Self::soft_delete).
+    /// Takes the row out of the trash and returns it as stored. A row that is
+    /// not trashed is returned unchanged and runs no hooks.
     ///
     /// # Errors
     ///
-    /// When the database query fails.
-    fn force_delete<C>(self, db: &C) -> impl Future<Output = Result<DeleteResult, DbErr>> + Send
-    where
-        C: ConnectionTrait,
-    {
+    /// When a query fails, the row no longer exists, or a hook returns an error.
+    fn restore<C: ConnectionTrait>(
+        self,
+        db: &C,
+    ) -> impl Future<Output = Result<Self, DbErr>> + Send {
         async move {
-            Self::Entity::delete_many()
-                .filter(primary_key_condition(&self))
-                .exec(db)
-                .await
+            if !self.is_trashed() {
+                return Ok(self);
+            }
+            Self::Entity::before_restore(&self, db).await?;
+            let model = write_deleted_at(self, db, false).await?;
+            Self::Entity::after_restore(&model, db).await?;
+            Ok(model)
         }
+    }
+
+    /// [`restore`](Self::restore) without hooks.
+    ///
+    /// # Errors
+    ///
+    /// When a query fails or the row no longer exists.
+    fn restore_quietly<C: ConnectionTrait>(
+        self,
+        db: &C,
+    ) -> impl Future<Output = Result<Self, DbErr>> + Send {
+        async move {
+            if !self.is_trashed() {
+                return Ok(self);
+            }
+            write_deleted_at(self, db, false).await
+        }
+    }
+
+    /// Deletes the row for good, trashed or not. It bypasses `ActiveModelBehavior`,
+    /// so it still works when [`deny_hard_delete`](crate::deny_hard_delete) guards
+    /// the plain `delete`.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or a hook returns an error.
+    fn force_delete<C: ConnectionTrait>(
+        self,
+        db: &C,
+    ) -> impl Future<Output = Result<DeleteResult, DbErr>> + Send {
+        async move {
+            Self::Entity::before_force_delete(&self, db).await?;
+            let result = delete_row(&self, db).await?;
+            Self::Entity::after_force_delete(&self, db).await?;
+            Ok(result)
+        }
+    }
+
+    /// [`force_delete`](Self::force_delete) without hooks.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    fn force_delete_quietly<C: ConnectionTrait>(
+        self,
+        db: &C,
+    ) -> impl Future<Output = Result<DeleteResult, DbErr>> + Send {
+        async move { delete_row(&self, db).await }
     }
 }
 
 impl<M> SoftDeleteModel for M where
-    M: ModelTrait<Entity: SoftDelete<Model = M>> + FromQueryResult + Send
+    M: ModelTrait<Entity: SoftDelete<Model = M>> + FromQueryResult + Send + Sync
 {
 }
 
-/// `WHERE pk = <this row's pk>`, for any primary key shape.
-fn primary_key_condition<M: ModelTrait>(model: &M) -> Condition {
-    <<M::Entity as EntityTrait>::PrimaryKey as Iterable>::iter().fold(
-        Condition::all(),
-        |condition, key| {
-            let column = key.into_column();
-            condition.add(column.eq(model.get(column)))
-        },
-    )
-}
-
-async fn reload<M, C>(db: &C, row: Condition) -> Result<M, DbErr>
+async fn write_deleted_at<M, C>(model: M, db: &C, trashed: bool) -> Result<M, DbErr>
 where
-    M: ModelTrait<Entity: EntityTrait<Model = M>> + FromQueryResult,
+    M: SoftDeleteModel,
     C: ConnectionTrait,
 {
-    M::Entity::find()
-        .filter(row)
-        .one(db)
-        .await?
-        .ok_or_else(|| DbErr::RecordNotFound("the soft-deleted row no longer exists".to_string()))
+    let row = primary_key_condition(&model);
+    set_deleted_at(M::Entity::update_many(), Utc::now(), trashed)
+        .filter(row.clone())
+        .exec(db)
+        .await?;
+    reload(db, row).await
 }
 
-/// SQL `NULL` in a timestamp column, whichever chrono type the entity uses.
-const fn is_null(value: &Value) -> bool {
-    matches!(
-        value,
-        Value::ChronoDateTime(None)
-            | Value::ChronoDateTimeUtc(None)
-            | Value::ChronoDateTimeLocal(None)
-            | Value::ChronoDateTimeWithTimeZone(None)
-    )
+async fn delete_row<M, C>(model: &M, db: &C) -> Result<DeleteResult, DbErr>
+where
+    M: SoftDeleteModel,
+    C: ConnectionTrait,
+{
+    M::Entity::delete_many()
+        .filter(primary_key_condition(model))
+        .exec(db)
+        .await
 }

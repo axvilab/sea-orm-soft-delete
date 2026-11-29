@@ -20,11 +20,14 @@
 //! [`TrashedQuery::without_trashed`] wherever trashed rows must stay hidden.
 
 mod entity;
+mod guard;
 mod model;
 mod query;
+mod row;
 mod schema;
 
 pub use entity::SoftDelete;
+pub use guard::deny_hard_delete;
 pub use model::SoftDeleteModel;
 pub use query::TrashedQuery;
 pub use schema::{deleted_at_column, unique_while_kept};
