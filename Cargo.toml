@@ -3,12 +3,12 @@ name = "sea-orm-soft-delete"
 version = "0.1.0"
 edition = "2021"
 description = "Soft deletes for SeaORM: trash, restore, prune, and queries that skip trashed rows"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 readme = "README.md"
+repository = "https://github.com/axvilab/sea-orm-soft-delete"
+documentation = "https://docs.rs/sea-orm-soft-delete"
 keywords = ["sea-orm", "soft-delete", "trash", "orm"]
 categories = ["database"]
-# Lives inside axvicode-rs until the API settles; published later.
-publish = false
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -18,3 +18,5 @@ sea-orm = { version = "2.0", default-features = false, features = ["with-chrono"
 async-trait = "0.1"
 sea-orm = { version = "2.0", default-features = false, features = ["macros", "sqlx-sqlite", "runtime-tokio-rustls", "with-chrono"] }
 tokio = { version = "1", features = ["macros", "rt"] }
+# Only for the doc examples that print Postgres SQL
+sea-query = { version = "1.0", default-features = false, features = ["backend-postgres"] }

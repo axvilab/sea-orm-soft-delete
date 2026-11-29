@@ -5,15 +5,20 @@ use sea_orm::sea_query::{
 
 /// The `deleted_at` column for a migration: nullable `timestamp with time zone`.
 ///
-/// ```ignore
-/// manager
-///     .alter_table(
-///         Table::alter()
-///             .table("posts")
-///             .add_column(sea_orm_soft_delete::deleted_at_column("deleted_at"))
-///             .to_owned(),
-///     )
-///     .await?;
+/// ```
+/// use sea_orm::sea_query::{PostgresQueryBuilder, Table};
+/// use sea_orm_soft_delete::deleted_at_column;
+///
+/// // In a SeaORM migration, pass this to `manager.alter_table(...)`.
+/// let statement = Table::alter()
+///     .table("posts")
+///     .add_column(deleted_at_column("deleted_at"))
+///     .to_owned();
+///
+/// assert_eq!(
+///     statement.to_string(PostgresQueryBuilder),
+///     r#"ALTER TABLE "posts" ADD COLUMN "deleted_at" timestamp with time zone NULL"#
+/// );
 /// ```
 pub fn deleted_at_column(name: impl IntoIden) -> ColumnDef {
     ColumnDef::new(name)
@@ -30,15 +35,17 @@ pub fn deleted_at_column(name: impl IntoIden) -> ColumnDef {
 /// databases where `NULL` values never conflict. Works in Postgres and SQLite;
 /// MySQL has no partial indexes.
 ///
-/// ```ignore
-/// manager
-///     .create_index(sea_orm_soft_delete::unique_while_kept(
-///         "posts_slug_kept",
-///         "posts",
-///         ["slug"],
-///         "deleted_at",
-///     ))
-///     .await?;
+/// ```
+/// use sea_orm::sea_query::PostgresQueryBuilder;
+/// use sea_orm_soft_delete::unique_while_kept;
+///
+/// // In a SeaORM migration, pass this to `manager.create_index(...)`.
+/// let index = unique_while_kept("posts_slug_kept", "posts", ["slug"], "deleted_at");
+///
+/// assert_eq!(
+///     index.to_string(PostgresQueryBuilder),
+///     r#"CREATE UNIQUE INDEX "posts_slug_kept" ON "posts" ("slug") WHERE "deleted_at" IS NULL"#
+/// );
 /// ```
 pub fn unique_while_kept<C>(
     name: &str,

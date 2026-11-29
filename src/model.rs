@@ -12,12 +12,35 @@ use crate::{
 
 /// Trash operations on one row. Every `Model` of a [`SoftDelete`] entity gets them.
 ///
-/// ```ignore
+/// ```
+/// # mod posts {
+/// #     use sea_orm::entity::prelude::*;
+/// #     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+/// #     #[sea_orm(table_name = "posts")]
+/// #     pub struct Model {
+/// #         #[sea_orm(primary_key)]
+/// #         pub id: i32,
+/// #         pub category_id: i32,
+/// #         pub slug: String,
+/// #         pub deleted_at: Option<DateTimeWithTimeZone>,
+/// #     }
+/// #     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+/// #     pub enum Relation {}
+/// # }
+/// # impl sea_orm::ActiveModelBehavior for posts::ActiveModel {}
+/// # impl sea_orm_soft_delete::SoftDelete for posts::Entity {
+/// #     fn deleted_at_column() -> Self::Column { posts::Column::DeletedAt }
+/// # }
+/// use sea_orm::{DatabaseConnection, DbErr};
 /// use sea_orm_soft_delete::SoftDeleteModel;
 ///
-/// let post = post.soft_delete(db).await?;
-/// assert!(post.is_trashed());
-/// let post = post.restore(db).await?;
+/// async fn example(db: &DatabaseConnection, post: posts::Model) -> Result<(), DbErr> {
+///     let post = post.soft_delete(db).await?;
+///     assert!(post.is_trashed());
+///     let post = post.restore(db).await?;
+///     Ok(())
+/// }
+/// # fn main() {}
 /// ```
 ///
 /// The plain methods run the entity's hooks ([`SoftDelete::before_soft_delete`]

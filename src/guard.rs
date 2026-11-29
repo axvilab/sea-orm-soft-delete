@@ -8,7 +8,26 @@ use sea_orm::DbErr;
 /// so one forgotten call would erase data. Call this from the entity's
 /// `before_delete` hook:
 ///
-/// ```ignore
+/// ```
+/// # mod posts {
+/// #     use sea_orm::entity::prelude::*;
+/// #     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+/// #     #[sea_orm(table_name = "posts")]
+/// #     pub struct Model {
+/// #         #[sea_orm(primary_key)]
+/// #         pub id: i32,
+/// #         pub category_id: i32,
+/// #         pub slug: String,
+/// #         pub deleted_at: Option<DateTimeWithTimeZone>,
+/// #     }
+/// #     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+/// #     pub enum Relation {}
+/// # }
+/// # impl sea_orm_soft_delete::SoftDelete for posts::Entity {
+/// #     fn deleted_at_column() -> Self::Column { posts::Column::DeletedAt }
+/// # }
+/// use sea_orm::{ActiveModelBehavior, ConnectionTrait, DbErr};
+///
 /// #[async_trait::async_trait]
 /// impl ActiveModelBehavior for posts::ActiveModel {
 ///     async fn before_delete<C: ConnectionTrait>(self, _db: &C) -> Result<Self, DbErr> {
@@ -16,6 +35,7 @@ use sea_orm::DbErr;
 ///         Ok(self)
 ///     }
 /// }
+/// # fn main() {}
 /// ```
 ///
 /// # Errors
