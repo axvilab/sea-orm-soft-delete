@@ -1,4 +1,6 @@
-<!-- logo: assets/logo.png, added once generated -->
+<p align="center">
+  <img src="https://raw.githubusercontent.com/axvilab/sea-orm-soft-delete/main/assets/logo.png" alt="sea-orm-soft-delete logo" width="128" height="128">
+</p>
 
 # sea-orm-soft-delete
 

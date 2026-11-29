@@ -9,7 +9,7 @@ repository = "https://github.com/axvilab/sea-orm-soft-delete"
 documentation = "https://docs.rs/sea-orm-soft-delete"
 keywords = ["sea-orm", "soft-delete", "trash", "orm"]
 categories = ["database"]
-exclude = [".github/"]
+exclude = [".github/", "assets/"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
