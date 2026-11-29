@@ -6,10 +6,10 @@
 
 **Soft deletes for [SeaORM](https://www.sea-ql.org/SeaORM/): trash, restore, prune, and queries that skip the trash.**
 
-[![crates.io](https://img.shields.io/crates/v/sea-orm-soft-delete.svg)](https://crates.io/crates/sea-orm-soft-delete)
+[![crates.io](https://img.shields.io/crates/v/sea-orm-soft-delete)](https://crates.io/crates/sea-orm-soft-delete)
 [![docs.rs](https://img.shields.io/docsrs/sea-orm-soft-delete)](https://docs.rs/sea-orm-soft-delete)
 [![CI](https://github.com/axvilab/sea-orm-soft-delete/actions/workflows/ci.yml/badge.svg)](https://github.com/axvilab/sea-orm-soft-delete/actions/workflows/ci.yml)
-[![license](https://img.shields.io/crates/l/sea-orm-soft-delete.svg)](#license)
+[![license](https://img.shields.io/crates/l/sea-orm-soft-delete)](#license)
 
 Mark an entity, and its rows go to the trash instead of disappearing: `post.soft_delete(db)`
 sets `deleted_at`, `post.restore(db)` brings the row back, old trash is pruned for good.
