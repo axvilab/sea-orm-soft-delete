@@ -2,12 +2,13 @@ use std::future::Future;
 
 use chrono::Utc;
 use sea_orm::{
-    ConnectionTrait, DbErr, DeleteResult, EntityTrait, FromQueryResult, ModelTrait, QueryFilter,
+    ColumnTrait, ConnectionTrait, DbErr, DeleteResult, EntityTrait, FromQueryResult, ModelTrait,
+    QueryFilter,
 };
 
 use crate::{
     entity::SoftDelete,
-    row::{is_null, primary_key_condition, reload, set_deleted_at},
+    row::{primary_key_condition, reload, set_deleted_at},
 };
 
 /// Trash operations on one row. Every `Model` of a [`SoftDelete`] entity gets them.
@@ -44,18 +45,20 @@ use crate::{
 /// ```
 ///
 /// The plain methods run the entity's hooks ([`SoftDelete::before_soft_delete`]
-/// and friends); the `*_quietly` ones skip them, like Laravel's `deleteQuietly`.
+/// and friends); the `*_quietly` ones skip them.
 /// Pass a `DatabaseTransaction` as `db` to make hooks and the change atomic.
 pub trait SoftDeleteModel:
     ModelTrait<Entity: SoftDelete<Model = Self>> + FromQueryResult + Send + Sync
 {
     /// Whether the row is in the trash.
     fn is_trashed(&self) -> bool {
-        !is_null(&self.get(<Self::Entity as SoftDelete>::deleted_at_column()))
+        self.get(<Self::Entity as SoftDelete>::deleted_at_column())
+            .is_some()
     }
 
     /// Moves the row to the trash and returns it as stored. A row already in the
-    /// trash is returned unchanged, keeps its `deleted_at` and runs no hooks.
+    /// trash, even if this copy of it is out of date, keeps its `deleted_at` and runs
+    /// no `after_soft_delete` hook.
     ///
     /// # Errors
     ///
@@ -69,8 +72,10 @@ pub trait SoftDeleteModel:
                 return Ok(self);
             }
             Self::Entity::before_soft_delete(&self, db).await?;
-            let model = write_deleted_at(self, db, true).await?;
-            Self::Entity::after_soft_delete(&model, db).await?;
+            let (model, changed) = write_deleted_at(self, db, true).await?;
+            if changed {
+                Self::Entity::after_soft_delete(&model, db).await?;
+            }
             Ok(model)
         }
     }
@@ -88,12 +93,15 @@ pub trait SoftDeleteModel:
             if self.is_trashed() {
                 return Ok(self);
             }
-            write_deleted_at(self, db, true).await
+            Ok(write_deleted_at(self, db, true).await?.0)
         }
     }
 
-    /// Takes the row out of the trash and returns it as stored. A row that is
-    /// not trashed is returned unchanged and runs no hooks.
+    /// Takes the row out of the trash and returns it as stored. A row that is not
+    /// trashed, even if this copy of it is out of date, runs no `after_restore` hook.
+    ///
+    /// With [`unique_while_kept`](crate::unique_while_kept), restoring fails with a
+    /// unique violation when a kept row has taken the value meanwhile.
     ///
     /// # Errors
     ///
@@ -107,8 +115,10 @@ pub trait SoftDeleteModel:
                 return Ok(self);
             }
             Self::Entity::before_restore(&self, db).await?;
-            let model = write_deleted_at(self, db, false).await?;
-            Self::Entity::after_restore(&model, db).await?;
+            let (model, changed) = write_deleted_at(self, db, false).await?;
+            if changed {
+                Self::Entity::after_restore(&model, db).await?;
+            }
             Ok(model)
         }
     }
@@ -126,7 +136,7 @@ pub trait SoftDeleteModel:
             if !self.is_trashed() {
                 return Ok(self);
             }
-            write_deleted_at(self, db, false).await
+            Ok(write_deleted_at(self, db, false).await?.0)
         }
     }
 
@@ -144,7 +154,9 @@ pub trait SoftDeleteModel:
         async move {
             Self::Entity::before_force_delete(&self, db).await?;
             let result = delete_row(&self, db).await?;
-            Self::Entity::after_force_delete(&self, db).await?;
+            if result.rows_affected > 0 {
+                Self::Entity::after_force_delete(&self, db).await?;
+            }
             Ok(result)
         }
     }
@@ -167,17 +179,27 @@ impl<M> SoftDeleteModel for M where
 {
 }
 
-async fn write_deleted_at<M, C>(model: M, db: &C, trashed: bool) -> Result<M, DbErr>
+/// Trashes or restores the row if it is still in the other state; returns it as
+/// stored and whether it changed. The state check is in the `UPDATE` itself, so an
+/// out-of-date copy cannot overwrite `deleted_at` or run the after-hook twice.
+async fn write_deleted_at<M, C>(model: M, db: &C, trashed: bool) -> Result<(M, bool), DbErr>
 where
     M: SoftDeleteModel,
     C: ConnectionTrait,
 {
     let row = primary_key_condition(&model);
-    set_deleted_at(M::Entity::update_many(), Utc::now(), trashed)
+    let column = <M::Entity as SoftDelete>::deleted_at_column();
+    let still_other_state = if trashed {
+        column.is_null()
+    } else {
+        column.is_not_null()
+    };
+    let result = set_deleted_at(M::Entity::update_many(), Utc::now(), trashed)
         .filter(row.clone())
+        .filter(still_other_state)
         .exec(db)
         .await?;
-    reload(db, row).await
+    Ok((reload(db, row).await?, result.rows_affected > 0))
 }
 
 async fn delete_row<M, C>(model: &M, db: &C) -> Result<DeleteResult, DbErr>

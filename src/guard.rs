@@ -1,12 +1,17 @@
 use sea_orm::DbErr;
 
-/// Turns `SeaORM`'s plain `delete` into an error, so a row of a soft-deletable
-/// entity can only leave through [`soft_delete`](crate::SoftDeleteModel::soft_delete)
-/// or, deliberately, [`force_delete`](crate::SoftDeleteModel::force_delete).
+/// Turns `SeaORM`'s plain model `delete` into an error, so a row of a soft-deletable
+/// entity leaves through [`soft_delete`](crate::SoftDeleteModel::soft_delete) or,
+/// deliberately, [`force_delete`](crate::SoftDeleteModel::force_delete).
 ///
-/// In Laravel `delete()` on a soft-deleting model is soft; in `SeaORM` it is not,
-/// so one forgotten call would erase data. Call this from the entity's
-/// `before_delete` hook:
+/// `SeaORM`'s `delete()` always removes the row, even on a soft-deleting entity,
+/// so one call in the wrong place would erase data. Call this from the entity's
+/// `before_delete` hook.
+///
+/// The hook runs only for `ActiveModel::delete` and `Model::delete`. Bulk deletes
+/// (`Entity::delete_many()`, `Entity::delete_by_id(...)`) skip hooks in `SeaORM`, so
+/// the guard cannot stop them; keep those out of code paths for this entity.
+///
 ///
 /// ```
 /// # mod posts {

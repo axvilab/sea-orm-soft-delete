@@ -2,13 +2,13 @@ use std::future::Future;
 
 use chrono::{Duration, Utc};
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DbErr, EntityTrait, FromQueryResult, PaginatorTrait,
-    QueryFilter, QuerySelect, Select,
+    ColumnTrait, Condition, ConnectionTrait, DbErr, EntityTrait, FromQueryResult, Iterable,
+    PaginatorTrait, PrimaryKeyToColumn, QueryFilter, QueryOrder, QuerySelect, Select,
 };
 
 use crate::{
     query::TrashedQuery,
-    row::{primary_key_condition, set_deleted_at},
+    row::{primary_key_condition, set_deleted_at, timestamp},
 };
 
 /// How many rows [`SoftDelete::prune_trashed`] loads at a time.
@@ -20,8 +20,8 @@ const PRUNE_CHUNK: u64 = 500;
 /// (`timestamp with time zone` in Postgres). [`deleted_at_column`](crate::deleted_at_column)
 /// builds it in a migration.
 ///
-/// The `before_*` / `after_*` hooks mirror Laravel's model events (`deleting` /
-/// `trashed`, `restoring` / `restored`, `forceDeleting` / `forceDeleted`). They run
+/// The `before_*` / `after_*` hooks run around trashing, restoring and deleting for
+/// good, to log, notify or clean up related rows. They run
 /// for single rows: [`SoftDeleteModel`](crate::SoftDeleteModel) methods and
 /// [`prune_trashed`](Self::prune_trashed), but not for the `*_quietly` methods or
 /// bulk operations. An error from a `before_*` hook cancels the operation.
@@ -30,7 +30,7 @@ pub trait SoftDelete: EntityTrait<Model: FromQueryResult + Sync> {
     fn deleted_at_column() -> Self::Column;
 
     /// An `updated_at` column to set together with `deleted_at` on trash and
-    /// restore, as Laravel does. Default: none.
+    /// restore, so the row shows it changed. Default: none.
     #[must_use]
     fn updated_at_column() -> Option<Self::Column> {
         None
@@ -99,7 +99,7 @@ pub trait SoftDelete: EntityTrait<Model: FromQueryResult + Sync> {
 
     /// Moves every kept row matching `condition` to the trash in one query and
     /// returns how many moved. Rows already trashed keep their `deleted_at`.
-    /// No hooks run, as with Laravel's mass deletes.
+    /// No hooks run.
     ///
     /// # Errors
     ///
@@ -152,13 +152,14 @@ pub trait SoftDelete: EntityTrait<Model: FromQueryResult + Sync> {
     }
 
     /// Deletes for good every row trashed longer than `older_than` ago, one row at
-    /// a time with the force-delete hooks, like Laravel's `Prunable`. Returns how
+    /// a time with the force-delete hooks. Returns how
     /// many rows were removed. Use [`mass_prune_trashed`](Self::mass_prune_trashed)
     /// when no hook needs to run.
     ///
     /// # Errors
     ///
-    /// When a query fails or a `before_force_delete` hook refuses; rows removed
+    /// When a query fails, a `before_force_delete` hook refuses, or a whole chunk
+    /// of rows could not be deleted (a trigger or a policy keeps them); rows removed
     /// before that stay removed.
     fn prune_trashed<C: ConnectionTrait>(
         db: &C,
@@ -172,21 +173,30 @@ pub trait SoftDelete: EntityTrait<Model: FromQueryResult + Sync> {
                 if rows.is_empty() {
                     return Ok(removed);
                 }
+                let mut removed_now = 0;
                 for row in rows {
                     Self::before_force_delete(&row, db).await?;
-                    Self::delete_many()
+                    let result = Self::delete_many()
                         .filter(primary_key_condition(&row))
                         .exec(db)
                         .await?;
-                    Self::after_force_delete(&row, db).await?;
-                    removed += 1;
+                    if result.rows_affected > 0 {
+                        Self::after_force_delete(&row, db).await?;
+                        removed_now += 1;
+                    }
                 }
+                if removed_now == 0 {
+                    return Err(DbErr::Custom(
+                        "pruning stopped: no row of the chunk could be deleted".to_string(),
+                    ));
+                }
+                removed += removed_now;
             }
         }
     }
 
     /// Deletes for good every row trashed longer than `older_than` ago in one
-    /// query, like Laravel's `MassPrunable`. No hooks run.
+    /// query. No hooks run.
     ///
     /// # Errors
     ///
@@ -197,7 +207,7 @@ pub trait SoftDelete: EntityTrait<Model: FromQueryResult + Sync> {
     ) -> impl Future<Output = Result<u64, DbErr>> + Send {
         async move {
             let result = Self::delete_many()
-                .filter(Self::deleted_at_column().lt(Utc::now() - older_than))
+                .filter(older_than_condition::<Self>(older_than))
                 .exec(db)
                 .await?;
             Ok(result.rows_affected)
@@ -207,5 +217,14 @@ pub trait SoftDelete: EntityTrait<Model: FromQueryResult + Sync> {
 
 /// Trashed rows older than `older_than`.
 fn prunable<E: SoftDelete>(older_than: Duration) -> Select<E> {
-    E::find().filter(E::deleted_at_column().lt(Utc::now() - older_than))
+    let ordered = E::PrimaryKey::iter().fold(E::find(), |query, key| {
+        query.order_by_asc(key.into_column())
+    });
+    ordered.filter(older_than_condition::<E>(older_than))
+}
+
+/// `deleted_at < now - older_than`, with the cutoff in the column's own type.
+fn older_than_condition<E: SoftDelete>(older_than: Duration) -> sea_orm::sea_query::Expr {
+    let column = E::deleted_at_column();
+    column.lt(timestamp(column, Utc::now() - older_than))
 }

@@ -481,3 +481,99 @@ async fn two_kept_rows_cannot_share_a_slug() {
 
     assert!(duplicate.is_err());
 }
+
+// ---- Regressions found in review ------------------------------------------------------
+
+/// A table with a naive `timestamp` column instead of `timestamptz`.
+#[allow(clippy::empty_enums)]
+mod entry {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "entries")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub deleted_at: Option<DateTime>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+impl SoftDelete for entry::Entity {
+    fn deleted_at_column() -> Self::Column {
+        entry::Column::DeletedAt
+    }
+}
+
+#[tokio::test]
+async fn an_out_of_date_copy_keeps_the_first_deleted_at_and_runs_hooks_once() {
+    let db = db().await;
+    let note = create_note(&db, "stale").await;
+    let copy = note.clone();
+
+    let first = note.soft_delete(&db).await.unwrap();
+    let second = copy.soft_delete(&db).await.unwrap();
+
+    assert_eq!(second.deleted_at, first.deleted_at);
+    assert_eq!(
+        events("stale"),
+        [
+            "before_soft_delete",
+            "after_soft_delete",
+            "before_soft_delete"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn force_deleting_a_row_that_is_already_gone_runs_no_after_hook() {
+    let db = db().await;
+    let note = create_note(&db, "gone").await;
+    let copy = note.clone();
+
+    assert_eq!(note.force_delete(&db).await.unwrap().rows_affected, 1);
+    assert_eq!(copy.force_delete(&db).await.unwrap().rows_affected, 0);
+
+    assert_eq!(
+        events("gone"),
+        [
+            "before_force_delete",
+            "after_force_delete",
+            "before_force_delete"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_naive_timestamp_column_works_too() {
+    let db = db().await;
+    let schema = Schema::new(db.get_database_backend());
+    db.execute(&schema.create_table_from_entity(entry::Entity))
+        .await
+        .unwrap();
+    let entry = <entry::ActiveModel as Default>::default()
+        .insert(&db)
+        .await
+        .unwrap();
+
+    let trashed = entry.soft_delete(&db).await.unwrap();
+    assert!(trashed.is_trashed());
+    let age = Utc::now()
+        .naive_utc()
+        .signed_duration_since(trashed.deleted_at.unwrap());
+    assert!(
+        age.num_seconds().abs() < 5,
+        "stored in UTC, not shifted: {age}"
+    );
+
+    assert_eq!(
+        entry::Entity::mass_prune_trashed(&db, Duration::zero())
+            .await
+            .unwrap(),
+        1
+    );
+}

@@ -59,7 +59,8 @@ let post = post.restore(&db).await?;       // deleted_at = NULL
 post.force_delete(&db).await?;            // DELETE, for good
 ```
 
-Trashing a row twice keeps its original `deleted_at`. If the table has an `updated_at`
+Trashing a row twice keeps its original `deleted_at`, even through an out-of-date copy of
+the model: the state check is part of the `UPDATE`. If the table has an `updated_at`
 column, set it together with `deleted_at`, as Laravel does:
 
 ```rust
@@ -145,7 +146,9 @@ impl ActiveModelBehavior for posts::ActiveModel {
 }
 ```
 
-`force_delete` keeps working: it does not go through `ActiveModelBehavior`.
+`force_delete` keeps working: it does not go through `ActiveModelBehavior`. Neither do
+`Entity::delete_many()` and `Entity::delete_by_id(...)`, so the guard cannot stop them; keep
+those out of code paths for soft-deleted entities.
 
 ## Many rows at once
 
@@ -176,7 +179,8 @@ let removed = posts::Entity::mass_prune_trashed(&db, Duration::days(30)).await?;
 
 ## Migrations
 
-The column, a nullable `timestamp with time zone`:
+The column, a nullable `timestamp with time zone` (a plain `timestamp` works too; it is
+written in UTC):
 
 ```rust
 manager
