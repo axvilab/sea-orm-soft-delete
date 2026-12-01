@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-01
+
+### Changed
+
+- Docs: the README and crate description describe the crate on its own, without comparisons
+  to other frameworks.
+
 ## [0.1.1] - 2026-11-30
 
 ### Fixed
@@ -39,5 +46,6 @@ All notable changes to this project are documented here. The format follows
 - `deny_hard_delete` guard for `ActiveModelBehavior::before_delete`.
 - Migration helpers: `deleted_at_column` and `unique_while_kept` (partial unique index).
 
+[0.1.2]: https://github.com/axvilab/sea-orm-soft-delete/releases/tag/v0.1.2
 [0.1.1]: https://github.com/axvilab/sea-orm-soft-delete/releases/tag/v0.1.1
 [0.1.0]: https://github.com/axvilab/sea-orm-soft-delete/releases/tag/v0.1.0
