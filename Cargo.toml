@@ -1,11 +1,12 @@
 [package]
 name = "sea-orm-soft-delete"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 description = "Soft deletes for SeaORM: trash, restore, prune, and queries that skip trashed rows"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/axvilab/sea-orm-soft-delete"
+homepage = "https://axvi.dev/packages/sea-orm-soft-delete"
 documentation = "https://docs.rs/sea-orm-soft-delete"
 keywords = ["sea-orm", "soft-delete", "trash", "orm"]
 categories = ["database"]
