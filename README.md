@@ -13,12 +13,11 @@
 
 Mark an entity, and its rows go to the trash instead of disappearing: `post.soft_delete(db)`
 sets `deleted_at`, `post.restore(db)` brings the row back, old trash is pruned for good.
-Think Laravel's `SoftDeletes`, for SeaORM.
 
 ## Features
 
 - **Trash and restore** — `soft_delete`, `restore`, `force_delete`, `is_trashed` on every model of the entity
-- **Hooks** — before/after each operation, like Laravel's model events; a `before_*` hook can cancel
+- **Hooks** — before/after each operation; a `before_*` hook can cancel
 - **Quiet variants** — `*_quietly` methods that skip the hooks
 - **Queries** — `find_without_trashed()`, `find_only_trashed()`, `.without_trashed()` on any query
 - **Bulk and pruning** — `soft_delete_many`, `restore_many`, `Prunable`- and `MassPrunable`-style pruning
@@ -61,7 +60,7 @@ post.force_delete(&db).await?;            // DELETE, for good
 
 Trashing a row twice keeps its original `deleted_at`, even through an out-of-date copy of
 the model: the state check is part of the `UPDATE`. If the table has an `updated_at`
-column, set it together with `deleted_at`, as Laravel does:
+column, set it together with `deleted_at`:
 
 ```rust
 impl SoftDelete for posts::Entity {
@@ -94,7 +93,7 @@ let comments = post.find_related(comments::Entity).without_trashed().all(&db).aw
 ```
 
 > **Read this first.** SeaORM has no global query scopes, so a plain `posts::Entity::find()`
-> still returns trashed rows. Laravel hides them automatically; here you ask for it with
+> still returns trashed rows. You ask for live rows with
 > `find_without_trashed()` or `.without_trashed()`. Keeping all queries for an entity in one
 > place (a repository module) makes that easy to get right.
 
@@ -105,14 +104,14 @@ There is no `with_trashed()`: a plain query already includes trashed rows.
 Override any of them in the same `impl SoftDelete` block. An error from a `before_*` hook
 cancels the operation.
 
-| Hook | Laravel event | Runs |
-|---|---|---|
-| `before_soft_delete` | `deleting` | before a row goes to the trash |
-| `after_soft_delete` | `trashed` | after it went there |
-| `before_restore` | `restoring` | before a row leaves the trash |
-| `after_restore` | `restored` | after it left |
-| `before_force_delete` | `forceDeleting` | before a row is deleted for good |
-| `after_force_delete` | `forceDeleted` | after that |
+| Hook | Runs |
+|---|---|
+| `before_soft_delete` | before a row goes to the trash |
+| `after_soft_delete` | after it went there |
+| `before_restore` | before a row leaves the trash |
+| `after_restore` | after it left |
+| `before_force_delete` | before a row is deleted for good |
+| `after_force_delete` | after that |
 
 ```rust
 impl SoftDelete for posts::Entity {
@@ -128,12 +127,12 @@ impl SoftDelete for posts::Entity {
 ```
 
 `soft_delete_quietly`, `restore_quietly` and `force_delete_quietly` skip the hooks. Bulk
-operations and `mass_prune_trashed` never run them, as Laravel's mass deletes fire no events.
+operations and `mass_prune_trashed` never run them.
 Pass a `DatabaseTransaction` as `db` to make a hook and its change atomic.
 
 ## Guarding against hard deletes
 
-In Laravel `delete()` on a soft-deleting model is soft. In SeaORM `post.delete(db)` removes the
+In SeaORM `post.delete(db)` removes the
 row for good, and a hook cannot turn that into an update. So make it an error instead:
 
 ```rust
@@ -208,28 +207,9 @@ manager
 // CREATE UNIQUE INDEX "posts_slug_kept" ON "posts" ("slug") WHERE "deleted_at" IS NULL
 ```
 
-This is cleaner than Laravel's usual `unique(slug, deleted_at)`, which lets two live rows share
+This is safer than a plain `unique(slug, deleted_at)`, which lets two live rows share
 a slug because `NULL` never equals `NULL`. Partial indexes work in Postgres and SQLite; MySQL
 does not support them.
-
-## Coming from Laravel
-
-| Laravel `SoftDeletes` | sea-orm-soft-delete |
-|---|---|
-| `use SoftDeletes` | `impl SoftDelete for Entity` |
-| `$table->softDeletesTz()` | `deleted_at_column("deleted_at")` |
-| `$post->delete()` | `post.soft_delete(db)` |
-| `$post->restore()` | `post.restore(db)` |
-| `$post->forceDelete()` | `post.force_delete(db)` |
-| `$post->trashed()` | `post.is_trashed()` |
-| `deleteQuietly()`, `restoreQuietly()` | `soft_delete_quietly`, `restore_quietly` |
-| global scope hiding trashed rows | `find_without_trashed()`, `.without_trashed()` |
-| `withTrashed()` | plain `find()` |
-| `onlyTrashed()` | `find_only_trashed()`, `.only_trashed()` |
-| `Post::where(...)->restore()` | `restore_many(db, condition)` |
-| `deleting`, `trashed`, `restoring`, `restored`, `forceDeleting`, `forceDeleted` | `before_*` / `after_*` hooks |
-| `Prunable`, `MassPrunable`, `model:prune --pretend` | `prune_trashed`, `mass_prune_trashed`, `count_prunable` |
-| — | `deny_hard_delete()`, `unique_while_kept(...)` |
 
 ## Contributing
 
